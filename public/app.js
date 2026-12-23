@@ -107,6 +107,18 @@ async function apiCall (method, path, body) {
   return res.json()
 }
 
+// What the signed-in user may do: 'readonly', 'readwrite' or 'admin'. The
+// server enforces it; this only decides which controls to offer.
+async function fetchAccess () {
+  const res = await fetch('/skServer/loginStatus', { credentials: 'include', headers: getStoredToken() ? { Authorization: `Bearer ${getStoredToken()}` } : undefined })
+  const status = await res.json()
+  if (status.authenticationRequired === false) return { level: 'admin', anonymous: false }
+  return {
+    level: status.userLevel || 'readonly',
+    anonymous: status.status !== 'loggedIn' || status.username === 'AUTO'
+  }
+}
+
 function progressOf (list) {
   const items = list.items.filter((i) => i.type === 'item')
   return { checked: items.filter((i) => i.checked).length, total: items.length }
@@ -304,7 +316,7 @@ function LogoutIcon () {
 // Shown instead of the normal app whenever an API call comes back 401 —
 // SignalK security is enabled and this browser doesn't have (or has lost)
 // a valid session. See the AuthRequiredError / signalKLogin block above.
-function LoginGate ({ onLoggedIn }) {
+function LoginGate ({ onLoggedIn, onCancel }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [rememberMe, setRememberMe] = useState(true)
@@ -346,12 +358,13 @@ function LoginGate ({ onLoggedIn }) {
         <button type="submit" class="primary" disabled=${busy} style="width:100%;margin-top:8px">
           ${busy ? 'Signing in…' : 'Sign in'}
         </button>
+        ${onCancel && html`<button type="button" class="ghost" style="width:100%;margin-top:8px" onClick=${onCancel}>Back</button>`}
       </form>
     </div>
   `
 }
 
-function Overview ({ lists, connected, offline, unsent, onOpen, onEdit, onDuplicate, onCreate, banner }) {
+function Overview ({ lists, canEdit, connected, offline, unsent, onOpen, onEdit, onDuplicate, onCreate, banner }) {
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
 
@@ -368,11 +381,11 @@ function Overview ({ lists, connected, offline, unsent, onOpen, onEdit, onDuplic
           <span class="name">${list.name}</span>
           <span class="progress">${list.checked} / ${list.total} checked</span>
         </div>
-        <button class="ghost small" disabled=${offline} onClick=${() => onEdit(list.id)}>Edit</button>
-        <button class="ghost small" disabled=${offline} onClick=${() => onDuplicate(list.id)}>Duplicate</button>
+        <button class="ghost small" disabled=${offline || !canEdit} onClick=${() => onEdit(list.id)}>Edit</button>
+        <button class="ghost small" disabled=${offline || !canEdit} onClick=${() => onDuplicate(list.id)}>Duplicate</button>
       </div>
     `)}
-    ${!creating && html`<button class="primary" disabled=${offline} onClick=${() => setCreating(true)}>+ New checklist</button>`}
+    ${!creating && html`<button class="primary" disabled=${offline || !canEdit} onClick=${() => setCreating(true)}>+ New checklist</button>`}
     ${creating && html`
       <div class="toolbar" style="margin-top:12px">
         <input type="text" placeholder="Checklist name" value=${name}
@@ -397,7 +410,7 @@ function Overview ({ lists, connected, offline, unsent, onOpen, onEdit, onDuplic
 //   shows whatever was recorded at check-time (item.value), not further
 //   live changes, since that's the whole point of "note the current value
 //   for the record" rather than "keep showing a live sensor forever".
-function ValueInput ({ item, liveValue, onCommit }) {
+function ValueInput ({ item, liveValue, onCommit, disabled }) {
   const hasLiveSource = Boolean(item.inputPath)
   const [value, setValue] = useState(item.value == null ? '' : String(item.value))
   const lastSentRef = useRef(item.value)
@@ -462,6 +475,7 @@ function ValueInput ({ item, liveValue, onCommit }) {
       inputmode=${item.valueType === 'number' ? 'decimal' : undefined}
       placeholder=${item.valueType === 'number' ? 'value' : 'note'}
       value=${value}
+      disabled=${disabled}
       onClick=${(e) => e.stopPropagation()}
       onInput=${handleInput}
       onBlur=${handleBlur}
@@ -502,7 +516,7 @@ function TriggerButton ({ onTrigger, disabled }) {
   `
 }
 
-function Runner ({ list, connected, offline, unsent, onDismissReview, banner, pathValues, onToggle, onSetValue, onTrigger, onReset, onEdit, onHistory, onExportMarkdown, onBack }) {
+function Runner ({ list, canRun, canEdit, connected, offline, unsent, onDismissReview, banner, pathValues, onToggle, onSetValue, onTrigger, onReset, onEdit, onHistory, onExportMarkdown, onBack }) {
   const { checked, total } = progressOf(list)
   return html`
     <header class="bar">
@@ -522,7 +536,7 @@ function Runner ({ list, connected, offline, unsent, onDismissReview, banner, pa
         if (collapsed) {
           return html`
             <div class="item-wrap" key=${item.id}>
-              <div class="item-row checked collapsed" onClick=${() => onToggle(item.id, false)}>
+              <div class="item-row checked collapsed" onClick=${() => canRun && onToggle(item.id, false)}>
                 <span class="label">${item.label}</span>
               </div>
             </div>
@@ -531,17 +545,17 @@ function Runner ({ list, connected, offline, unsent, onDismissReview, banner, pa
         return html`
           <div class="item-wrap" key=${item.id}>
             <div class=${`item-row ${item.checked ? 'checked' : ''} ${item.review ? 'review' : ''}`}>
-              <div class="item-main" onClick=${() => onToggle(item.id, !item.checked)}>
+              <div class="item-main" onClick=${() => canRun && onToggle(item.id, !item.checked)}>
                 <span class="checkbox">${item.checked ? '✓' : ''}</span>
                 <span class="label">${item.label}</span>
               </div>
-              ${item.valueType && html`<${ValueInput} item=${item} liveValue=${item.inputPath ? pathValues[item.inputPath] : undefined} onCommit=${(v) => onSetValue(item.id, v)} />`}
-              ${item.action && html`<${TriggerButton} disabled=${offline} onTrigger=${() => onTrigger(item.id)} />`}
+              ${item.valueType && html`<${ValueInput} item=${item} disabled=${!canRun} liveValue=${item.inputPath ? pathValues[item.inputPath] : undefined} onCommit=${(v) => onSetValue(item.id, v)} />`}
+              ${item.action && html`<${TriggerButton} disabled=${offline || !canEdit} onTrigger=${() => onTrigger(item.id)} />`}
             </div>
             ${item.review && html`
               <div class="review-note">
                 <span>Review: was ${item.review.serverChecked ? 'checked' : 'unchecked'}${item.review.serverValue != null && item.review.serverValue !== '' ? ` (${item.review.serverValue})` : ''} on the server before sync.</span>
-                <button class="ghost small" disabled=${offline} onClick=${() => onDismissReview(item.id)}>Dismiss</button>
+                <button class="ghost small" disabled=${offline || !canRun} onClick=${() => onDismissReview(item.id)}>Dismiss</button>
               </div>
             `}
             ${item.notes && html`
@@ -555,8 +569,8 @@ function Runner ({ list, connected, offline, unsent, onDismissReview, banner, pa
       })}
     </div>
     <div class="toolbar">
-      <button onClick=${onReset}>Reset</button>
-      <button class="ghost" disabled=${offline} onClick=${onEdit}>Edit list</button>
+      <button disabled=${!canRun} onClick=${onReset}>Reset</button>
+      <button class="ghost" disabled=${offline || !canEdit} onClick=${onEdit}>Edit list</button>
     </div>
     <div class="toolbar">
       <button class="ghost" disabled=${offline} onClick=${() => onExportMarkdown(list.id)}>Export Markdown</button>
@@ -759,6 +773,15 @@ function App () {
   const [theme, setTheme] = useState(getPreferredTheme())
   const [themeConfig, setThemeConfig] = useState({ autoTheme: false, recommendation: null })
   const [authRequired, setAuthRequired] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
+  // Assumed admin until the server says otherwise, so nothing flickers.
+  const [access, setAccess] = useState({ level: 'admin', anonymous: false })
+  const canEdit = access.level === 'admin'
+  const canRun = canEdit || access.level === 'readwrite'
+
+  useEffect(() => {
+    fetchAccess().then(setAccess).catch(() => {})
+  }, [])
   const [pathValues, setPathValues] = useState({})
 
   useEffect(() => {
@@ -1161,13 +1184,14 @@ function App () {
     }
   }
 
-  if (authRequired) {
-    return html`<${LoginGate} onLoggedIn=${() => location.reload()} />`
+  if (authRequired || signingIn) {
+    return html`<${LoginGate} onLoggedIn=${() => location.reload()}
+      onCancel=${signingIn ? () => setSigningIn(false) : undefined} />`
   }
 
   let content
-  if (view === 'run' && current) {
-    content = html`<${Runner} list=${current} connected=${connected} offline=${offline} unsent=${offlineStore.isPending(current.id)}
+  if ((view === 'run' || (view === 'edit' && !canEdit)) && current) {
+    content = html`<${Runner} list=${current} canRun=${canRun} canEdit=${canEdit} connected=${connected} offline=${offline} unsent=${offlineStore.isPending(current.id)}
       onDismissReview=${dismissReview} banner=${banner} pathValues=${pathValues}
       onToggle=${toggleItem} onSetValue=${setItemValue} onTrigger=${triggerItem} onReset=${resetList}
       onEdit=${() => setView('edit')} onHistory=${openHistory}
@@ -1175,12 +1199,12 @@ function App () {
   } else if (view === 'history' && current) {
     content = html`<${History} list=${current} runs=${runs}
       onExportRunMarkdown=${exportRunMarkdown} onBack=${() => setView('run')} />`
-  } else if (view === 'edit' && current) {
+  } else if (view === 'edit' && current && canEdit) {
     content = html`<${Editor} list=${current} banner=${banner}
       onSave=${saveStructure} onDelete=${deleteList}
       onExport=${exportList} onImport=${importFile} onBack=${backToOverview} />`
   } else {
-    content = html`<${Overview} lists=${lists} connected=${connected} offline=${offline}
+    content = html`<${Overview} lists=${lists} canEdit=${canEdit} connected=${connected} offline=${offline}
       unsent=${offlineStore.pendingIds().length > 0} banner=${banner}
       onOpen=${openList} onEdit=${editList} onCreate=${createList} onDuplicate=${duplicateList} />`
   }
@@ -1189,10 +1213,12 @@ function App () {
     <${Fragment}>
       <div class="theme-toolbar">
         ${!themeConfig.autoTheme && html`<${ThemeToggle} theme=${theme} setTheme=${setTheme} />`}
-        <button type="button" class="icon-btn" title="Sign out" aria-label="Sign out"
-          onClick=${() => signalKLogout().then(() => location.reload())}>
-          <${LogoutIcon} />
-        </button>
+        ${access.anonymous
+          ? html`<button type="button" class="ghost small" onClick=${() => setSigningIn(true)}>Sign in</button>`
+          : html`<button type="button" class="icon-btn" title="Sign out" aria-label="Sign out"
+              onClick=${() => signalKLogout().then(() => location.reload())}>
+              <${LogoutIcon} />
+            </button>`}
       </div>
       ${content}
     <//>

@@ -256,8 +256,8 @@ before touching `index.js` or `public/app.js`.
    before any plugin is loaded — so it always runs first for any request
    under `/plugins/signalk-checklist/*`). The plugin therefore
    does no checking of its own. signalk-server 2.38 lets a plugin open
-   single routes to `readonly`/`readwrite` users with `router.access()`;
-   this plugin doesn't use it.
+   single routes to `readonly`/`readwrite` users with `router.access()`,
+   which `index.js` uses; see "Access levels" in the README.
 
 8. **Testing token security locally needs a real `security.json` on
    disk, not just the `ADMINUSER` env var.** `ADMINUSER=user:pass` is

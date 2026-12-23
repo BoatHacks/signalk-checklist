@@ -10,6 +10,8 @@ follows [Keep a Changelog](https://keepachangelog.com/).
 - Lists can be run while the server is unreachable. Changes are stored in
   the browser and synced on reconnect. The page cannot be reloaded offline.
 - Items that conflict on sync are marked for review.
+- Read-only users can view checklists, and read/write users can run them
+  (signalk-server 2.38+). Editing and action buttons stay admin-only.
 
 ### Fixed
 

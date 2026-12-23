@@ -77,7 +77,12 @@ module.exports = function (app) {
   // The server creates a router mounted at /plugins/<plugin.id> and hands it
   // to us here — we add routes onto it directly, we don't create our own.
   plugin.registerWithRouter = function (router) {
-    // No auth of our own: the server admits only admins to /plugins/* routes.
+    // The server enforces access. Routes registered directly are admin-only;
+    // access() (signalk-server 2.38+) opens one to lower levels. Older
+    // servers have no access(), so everything stays admin-only there.
+    const open = (level) => router.access ? router.access(level) : router
+    const read = open('readonly')
+    const run = open('readwrite')
     router.use(express.json({ limit: '2mb' }))
 
     const asyncHandler = (fn) => (req, res) => {
@@ -87,7 +92,7 @@ module.exports = function (app) {
       })
     }
 
-    router.get('/lists', asyncHandler(async (req, res) => {
+    read.get('/lists', asyncHandler(async (req, res) => {
       res.json(await store.listAll())
     }))
 
@@ -101,7 +106,7 @@ module.exports = function (app) {
       res.status(201).json(list)
     }))
 
-    router.get('/lists/:id', asyncHandler(async (req, res) => {
+    read.get('/lists/:id', asyncHandler(async (req, res) => {
       const list = await store.get(req.params.id)
       if (!list) return res.status(404).json({ error: 'not found' })
       res.json(list)
@@ -127,13 +132,13 @@ module.exports = function (app) {
       res.status(204).end()
     }))
 
-    router.post('/lists/:id/reset', asyncHandler(async (req, res) => {
+    run.post('/lists/:id/reset', asyncHandler(async (req, res) => {
       const list = await store.reset(req.params.id)
       broadcast(list)
       res.json(list)
     }))
 
-    router.post('/lists/:id/items/:itemId/check', asyncHandler(async (req, res) => {
+    run.post('/lists/:id/items/:itemId/check', asyncHandler(async (req, res) => {
       const before = await store.get(req.params.id)
       if (!before) return res.status(404).json({ error: 'not found' })
       const wasSettled = isSettled(before)
@@ -147,7 +152,7 @@ module.exports = function (app) {
 
     // Record a per-item value (free-text note or number) while running a
     // list. Only valid for items whose structure defines a valueType.
-    router.post('/lists/:id/items/:itemId/value', asyncHandler(async (req, res) => {
+    run.post('/lists/:id/items/:itemId/value', asyncHandler(async (req, res) => {
       const before = await store.get(req.params.id)
       if (!before) return res.status(404).json({ error: 'not found' })
       const wasSettled = isSettled(before)
@@ -158,7 +163,7 @@ module.exports = function (app) {
     }))
 
     // Run-state recorded by a device while it couldn't reach the server.
-    router.post('/lists/:id/sync', asyncHandler(async (req, res) => {
+    run.post('/lists/:id/sync', asyncHandler(async (req, res) => {
       const before = await store.get(req.params.id)
       if (!before) return res.status(404).json({ error: 'not found' })
       const wasSettled = isSettled(before)
@@ -168,7 +173,7 @@ module.exports = function (app) {
       res.json(list)
     }))
 
-    router.delete('/lists/:id/items/:itemId/review', asyncHandler(async (req, res) => {
+    run.delete('/lists/:id/items/:itemId/review', asyncHandler(async (req, res) => {
       const before = await store.get(req.params.id)
       if (!before) return res.status(404).json({ error: 'not found' })
       const wasSettled = isSettled(before)
@@ -194,7 +199,7 @@ module.exports = function (app) {
       res.json(result)
     }))
 
-    router.get('/lists/:id/export', asyncHandler(async (req, res) => {
+    read.get('/lists/:id/export', asyncHandler(async (req, res) => {
       const list = await store.get(req.params.id)
       if (!list) return res.status(404).json({ error: 'not found' })
       res.setHeader('Content-Disposition', `attachment; filename="${list.id}.json"`)
@@ -202,7 +207,7 @@ module.exports = function (app) {
     }))
 
     // Manual Markdown export of the list's current (live) state.
-    router.get('/lists/:id/export/markdown', asyncHandler(async (req, res) => {
+    read.get('/lists/:id/export/markdown', asyncHandler(async (req, res) => {
       const list = await store.get(req.params.id)
       if (!list) return res.status(404).json({ error: 'not found' })
       const markdown = renderChecklistMarkdown(list, { timestampLabel: 'Exported', timestamp: new Date().toISOString() })
@@ -218,19 +223,19 @@ module.exports = function (app) {
     }))
 
     // Run history: completed snapshots, auto-archived whenever a list hits 100%.
-    router.get('/lists/:id/runs', asyncHandler(async (req, res) => {
+    read.get('/lists/:id/runs', asyncHandler(async (req, res) => {
       const list = await store.get(req.params.id)
       if (list) await runHistory.pruneExpiredRuns(list.id, list.retentionDays)
       res.json(await runHistory.listRuns(req.params.id))
     }))
 
-    router.get('/lists/:id/runs/:runId', asyncHandler(async (req, res) => {
+    read.get('/lists/:id/runs/:runId', asyncHandler(async (req, res) => {
       const run = await runHistory.getRun(req.params.id, req.params.runId)
       if (!run) return res.status(404).json({ error: 'not found' })
       res.json(run)
     }))
 
-    router.get('/lists/:id/runs/:runId/export/markdown', asyncHandler(async (req, res) => {
+    read.get('/lists/:id/runs/:runId/export/markdown', asyncHandler(async (req, res) => {
       const run = await runHistory.getRun(req.params.id, req.params.runId)
       if (!run) return res.status(404).json({ error: 'not found' })
       const markdown = renderChecklistMarkdown(
@@ -248,7 +253,7 @@ module.exports = function (app) {
     // separate push mechanism would add complexity without adding
     // responsiveness that matters for something as slow-changing as sun
     // position.
-    router.get('/theme', (req, res) => {
+    read.get('/theme', (req, res) => {
       res.set('Cache-Control', 'no-store')
       res.json({
         autoTheme: Boolean(currentOptions.autoTheme),

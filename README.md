@@ -42,6 +42,20 @@ atomic write-then-rename), not in browser storage — so checklist state is
 available from any device on the boat and survives a browser reset or a
 SignalK restart.
 
+## Access levels
+
+With SignalK security enabled (signalk-server 2.38 or newer):
+
+| Level | Can |
+|---|---|
+| read only | view lists and history, export Markdown and JSON |
+| read/write | also check items, enter values, reset, sync, dismiss review marks |
+| admin | also create, edit, duplicate, delete and import lists, and use action buttons |
+
+If the server allows read-only access without login, anyone on the network
+can read the checklists and their history. Older servers limit every route
+to admins.
+
 ## Offline use
 
 While the server is unreachable, an open page can still run lists: check
