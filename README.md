@@ -20,6 +20,8 @@ maintenance, docking procedures, or anything else you define yourself).
   in the webapp — no need to touch the SignalK admin plugin config.
 - Live sync across every open device/tab via SignalK's own delta/WebSocket
   stream — no separate sync server.
+- Keeps working when the server connection drops: run-state changes are
+  stored in the browser and synced on reconnect (see below).
 - Import/export individual checklists as JSON files.
 - Optional plugin setting to also publish checklist summaries
   (checked/total counts, complete flag) onto the wider SignalK data tree for
@@ -39,6 +41,23 @@ Lists are persisted server-side by the plugin (one JSON file per list, using
 atomic write-then-rename), not in browser storage — so checklist state is
 available from any device on the boat and survives a browser reset or a
 SignalK restart.
+
+## Offline use
+
+While the server is unreachable, an open page can still run lists: check
+items, enter values and reset. Editing, creating, duplicating, history,
+export and action buttons are disabled. Changes are kept in the browser's
+localStorage and sent when the server is reachable again.
+
+There is no service worker, so the page itself cannot be loaded or reloaded
+while offline. Unsent changes survive a reload once the server is back.
+
+On sync the offline device's run state replaces the server's for that list.
+An item is marked for review when this takes it from checked to unchecked,
+or when it was changed on the server in the meantime and the two disagree.
+Checking, unchecking, resetting or "Dismiss" clears the mark. A list is not
+archived to history while any item is marked, and a run completed offline is
+dated when it syncs.
 
 ## Live sync
 

@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+
+- Lists can be run while the server is unreachable. Changes are stored in
+  the browser and synced on reconnect. The page cannot be reloaded offline.
+- Items that conflict on sync are marked for review.
+
 ## [0.5.0] - 2026-09-23
 
 ### Added

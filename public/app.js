@@ -1,6 +1,7 @@
 import { h, render, Fragment } from './vendor/preact.mjs'
 import { useState, useEffect, useCallback, useRef } from './vendor/hooks.mjs'
 import htm from './vendor/htm.mjs'
+import { createOfflineStore } from './offline.mjs'
 
 const html = htm.bind(h)
 const API = '/plugins/signalk-checklist'
@@ -10,6 +11,21 @@ const AUTH_TOKEN_KEY = 'signalk-checklist-auth-token'
 // Thrown by apiCall on a 401, so callers can tell "you're not logged in" apart
 // from an ordinary error and show the login gate instead of a banner.
 class AuthRequiredError extends Error {}
+
+// Thrown when the server can't be reached at all, so the change can be kept
+// on this device and sent later.
+class OfflineError extends Error {}
+const REQUEST_TIMEOUT_MS = 8000
+const SYNC_INTERVAL_MS = 5000
+
+function browserStorage () {
+  try {
+    return window.localStorage
+  } catch (err) {
+    return null
+  }
+}
+const offlineStore = createOfflineStore(browserStorage())
 
 // --- SignalK authentication --------------------------------------------
 //
@@ -64,17 +80,28 @@ async function apiCall (method, path, body) {
   if (body) headers['Content-Type'] = 'application/json'
   const token = getStoredToken()
   if (token) headers.Authorization = `Bearer ${token}`
-  const res = await fetch(API + path, {
-    method,
-    credentials: 'include',
-    headers: Object.keys(headers).length ? headers : undefined,
-    body: body ? JSON.stringify(body) : undefined
-  })
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  let res
+  try {
+    res = await fetch(API + path, {
+      method,
+      credentials: 'include',
+      headers: Object.keys(headers).length ? headers : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal
+    })
+  } catch (err) {
+    throw new OfflineError('Server not reachable')
+  } finally {
+    clearTimeout(timeout)
+  }
+  if ([502, 503, 504].includes(res.status)) throw new OfflineError('Server not reachable')
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}))
     const message = payload.error || `request failed (${res.status})`
     if (res.status === 401) throw new AuthRequiredError(message)
-    throw new Error(message)
+    throw Object.assign(new Error(message), { status: res.status })
   }
   if (res.status === 204) return null
   return res.json()
@@ -210,11 +237,15 @@ function useSignalKSync (onListState, onPathValue) {
   return { connected, subscribeToPaths }
 }
 
-function SyncIndicator ({ connected }) {
+function SyncIndicator ({ connected, offline, unsent }) {
+  const live = connected && !offline && !unsent
+  const label = offline ? (unsent ? 'Offline, changes saved here' : 'Offline')
+    : unsent ? 'Syncing…'
+      : connected ? 'Live' : 'Reconnecting…'
   return html`
     <span class="progress-pill">
-      <span class=${`sync-dot ${connected ? 'connected' : 'disconnected'}`}></span>
-      ${connected ? 'Live' : 'Reconnecting…'}
+      <span class=${`sync-dot ${live ? 'connected' : 'disconnected'}`}></span>
+      ${label}
     </span>
   `
 }
@@ -320,14 +351,14 @@ function LoginGate ({ onLoggedIn }) {
   `
 }
 
-function Overview ({ lists, connected, onOpen, onEdit, onDuplicate, onCreate, banner }) {
+function Overview ({ lists, connected, offline, unsent, onOpen, onEdit, onDuplicate, onCreate, banner }) {
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
 
   return html`
     <header class="bar">
       <h1>Checklists</h1>
-      <${SyncIndicator} connected=${connected} />
+      <${SyncIndicator} connected=${connected} offline=${offline} unsent=${unsent} />
     </header>
     ${banner && html`<div class=${`banner ${banner.type}`}>${banner.text}</div>`}
     ${lists.length === 0 && !creating && html`<div class="empty">No checklists yet — create your first one.</div>`}
@@ -337,11 +368,11 @@ function Overview ({ lists, connected, onOpen, onEdit, onDuplicate, onCreate, ba
           <span class="name">${list.name}</span>
           <span class="progress">${list.checked} / ${list.total} checked</span>
         </div>
-        <button class="ghost small" onClick=${() => onEdit(list.id)}>Edit</button>
-        <button class="ghost small" onClick=${() => onDuplicate(list.id)}>Duplicate</button>
+        <button class="ghost small" disabled=${offline} onClick=${() => onEdit(list.id)}>Edit</button>
+        <button class="ghost small" disabled=${offline} onClick=${() => onDuplicate(list.id)}>Duplicate</button>
       </div>
     `)}
-    ${!creating && html`<button class="primary" onClick=${() => setCreating(true)}>+ New checklist</button>`}
+    ${!creating && html`<button class="primary" disabled=${offline} onClick=${() => setCreating(true)}>+ New checklist</button>`}
     ${creating && html`
       <div class="toolbar" style="margin-top:12px">
         <input type="text" placeholder="Checklist name" value=${name}
@@ -442,7 +473,7 @@ function ValueInput ({ item, liveValue, onCommit }) {
 // entirely independent of the checkbox/value. Shows a brief inline
 // busy/success/error state on the button itself rather than relying only
 // on the shared banner, since several of these might exist on one screen.
-function TriggerButton ({ onTrigger }) {
+function TriggerButton ({ onTrigger, disabled }) {
   const [state, setState] = useState('idle') // idle | busy | ok | error
   const timerRef = useRef(null)
 
@@ -465,25 +496,29 @@ function TriggerButton ({ onTrigger }) {
 
   return html`
     <button type="button" class=${`icon-btn trigger-btn ${state}`} title=${label} aria-label=${label}
-      disabled=${state === 'busy'} onClick=${handleClick}>
+      disabled=${disabled || state === 'busy'} onClick=${handleClick}>
       ${icon}
     </button>
   `
 }
 
-function Runner ({ list, connected, pathValues, onToggle, onSetValue, onTrigger, onReset, onEdit, onHistory, onExportMarkdown, onBack }) {
+function Runner ({ list, connected, offline, unsent, onDismissReview, banner, pathValues, onToggle, onSetValue, onTrigger, onReset, onEdit, onHistory, onExportMarkdown, onBack }) {
   const { checked, total } = progressOf(list)
   return html`
     <header class="bar">
       <button class="ghost small" onClick=${onBack}>‹ Lists</button>
-      <${SyncIndicator} connected=${connected} />
+      <${SyncIndicator} connected=${connected} offline=${offline} unsent=${unsent} />
     </header>
+    ${banner && html`<div class=${`banner ${banner.type}`}>${banner.text}</div>`}
     <h1 style="margin:0 0 4px">${list.name}</h1>
     <div class="progress-pill" style="display:inline-block;margin-bottom:10px">${checked} / ${total} done</div>
+    ${list.items.some((i) => i.review) && html`
+      <div class="banner error">Some items changed differently on another device. Check the marked items again.</div>
+    `}
     <div>
       ${list.items.map((item) => {
         if (item.type === 'section') return html`<div class="section-header" key=${item.id}>${item.label}</div>`
-        const collapsed = list.collapseChecked && item.checked
+        const collapsed = list.collapseChecked && item.checked && !item.review
         if (collapsed) {
           return html`
             <div class="item-wrap" key=${item.id}>
@@ -495,14 +530,20 @@ function Runner ({ list, connected, pathValues, onToggle, onSetValue, onTrigger,
         }
         return html`
           <div class="item-wrap" key=${item.id}>
-            <div class=${`item-row ${item.checked ? 'checked' : ''}`}>
+            <div class=${`item-row ${item.checked ? 'checked' : ''} ${item.review ? 'review' : ''}`}>
               <div class="item-main" onClick=${() => onToggle(item.id, !item.checked)}>
                 <span class="checkbox">${item.checked ? '✓' : ''}</span>
                 <span class="label">${item.label}</span>
               </div>
               ${item.valueType && html`<${ValueInput} item=${item} liveValue=${item.inputPath ? pathValues[item.inputPath] : undefined} onCommit=${(v) => onSetValue(item.id, v)} />`}
-              ${item.action && html`<${TriggerButton} onTrigger=${() => onTrigger(item.id)} />`}
+              ${item.action && html`<${TriggerButton} disabled=${offline} onTrigger=${() => onTrigger(item.id)} />`}
             </div>
+            ${item.review && html`
+              <div class="review-note">
+                <span>Review: was ${item.review.serverChecked ? 'checked' : 'unchecked'}${item.review.serverValue != null && item.review.serverValue !== '' ? ` (${item.review.serverValue})` : ''} on the server before sync.</span>
+                <button class="ghost small" disabled=${offline} onClick=${() => onDismissReview(item.id)}>Dismiss</button>
+              </div>
+            `}
             ${item.notes && html`
               <details class="item-notes" onClick=${(e) => e.stopPropagation()}>
                 <summary>Notes</summary>
@@ -515,11 +556,11 @@ function Runner ({ list, connected, pathValues, onToggle, onSetValue, onTrigger,
     </div>
     <div class="toolbar">
       <button onClick=${onReset}>Reset</button>
-      <button class="ghost" onClick=${onEdit}>Edit list</button>
+      <button class="ghost" disabled=${offline} onClick=${onEdit}>Edit list</button>
     </div>
     <div class="toolbar">
-      <button class="ghost" onClick=${() => onExportMarkdown(list.id)}>Export Markdown</button>
-      <button class="ghost" onClick=${onHistory}>History</button>
+      <button class="ghost" disabled=${offline} onClick=${() => onExportMarkdown(list.id)}>Export Markdown</button>
+      <button class="ghost" disabled=${offline} onClick=${onHistory}>History</button>
     </div>
   `
 }
@@ -707,7 +748,10 @@ function Editor ({ list, onSave, onDelete, onExport, onImport, onBack, banner })
 }
 
 function App () {
-  const [lists, setLists] = useState([])
+  const [lists, setLists] = useState(() => offlineStore.summaries())
+  const [offline, setOffline] = useState(false)
+  const offlineRef = useRef(false)
+  const syncingRef = useRef(false)
   const [view, setView] = useState('overview')
   const [current, setCurrent] = useState(null)
   const [runs, setRuns] = useState([])
@@ -770,23 +814,79 @@ function App () {
     }
   }
 
+  const markOffline = (value) => {
+    offlineRef.current = value
+    setOffline(value)
+  }
+
+  // Redraw from the local copy, after it changed.
+  const redraw = () => {
+    setLists(offlineStore.summaries())
+    setCurrent((c) => (c && offlineStore.view(c.id)) || c)
+  }
+
+  // Fetch every list, so any of them can be run if the server goes away.
   const refreshSummaries = useCallback(async () => {
     try {
-      setLists(await apiCall('GET', '/lists'))
+      const summaries = await apiCall('GET', '/lists')
+      markOffline(false)
+      const full = await Promise.all(summaries.map((s) => apiCall('GET', `/lists/${s.id}`)))
+      full.forEach((list) => offlineStore.putList(list))
+      offlineStore.keepOnly(summaries.map((s) => s.id))
+      redraw()
     } catch (err) {
-      handleErr(err)
+      if (err instanceof OfflineError) markOffline(true)
+      else handleErr(err)
     }
   }, [])
 
-  useEffect(() => { refreshSummaries() }, [refreshSummaries])
+  // Send changes made while offline, then pick up whatever we missed.
+  const sync = useCallback(async () => {
+    if (syncingRef.current) return
+    syncingRef.current = true
+    try {
+      for (const id of offlineStore.pendingIds()) {
+        const sent = { ...offlineStore.pending(id) }
+        const name = offlineStore.view(id)?.name || id
+        try {
+          const list = await apiCall('POST', `/lists/${id}/sync`, { base: sent.base, items: sent.items })
+          offlineStore.synced(id, sent, list)
+          const flagged = list.items.filter((i) => i.review).length
+          if (flagged) flash('error', `${list.name}: ${flagged} item${flagged === 1 ? '' : 's'} to review`)
+        } catch (err) {
+          if (err instanceof OfflineError || err instanceof AuthRequiredError) throw err
+          if (err.status !== 404) throw err
+          offlineStore.drop(id)
+          flash('error', `"${name}" was deleted on the server; offline changes dropped`)
+        }
+      }
+      await refreshSummaries()
+    } catch (err) {
+      if (err instanceof OfflineError) markOffline(true)
+      else handleErr(err)
+    } finally {
+      syncingRef.current = false
+      redraw()
+    }
+  }, [])
+
+  useEffect(() => {
+    const retry = () => {
+      if (offlineRef.current || offlineStore.pendingIds().length) sync()
+    }
+    const interval = setInterval(retry, SYNC_INTERVAL_MS)
+    window.addEventListener('online', sync)
+    return () => { clearInterval(interval); window.removeEventListener('online', sync) }
+  }, [sync])
+
+  useEffect(() => { sync() }, [sync])
 
   const { connected, subscribeToPaths } = useSignalKSync(
     (updatedList) => {
       // Keep overview counts live for every list, and the open list live too.
-      setLists((prev) => prev.map((l) => (l.id === updatedList.id
-        ? { ...l, ...summaryFrom(updatedList) }
-        : l)))
-      setCurrent((prevCurrent) => (prevCurrent && prevCurrent.id === updatedList.id ? updatedList : prevCurrent))
+      // Unsent changes on this device stay on top until they're synced.
+      offlineStore.putList(updatedList)
+      redraw()
     },
     (path, value) => {
       setPathValues((prev) => (prev[path] === value ? prev : { ...prev, [path]: value }))
@@ -798,6 +898,16 @@ function App () {
   // identity + view rather than the items array itself, since items change
   // reference on every check/value update but the set of input paths for a
   // given list structure practically never does.
+  // Deltas sent while the socket was down are gone, so refetch on reconnect.
+  // A dropped socket is also the earliest hint that the server is unreachable.
+  useEffect(() => {
+    if (connected) sync()
+    else {
+      setPathValues({})
+      refreshSummaries()
+    }
+  }, [connected])
+
   useEffect(() => {
     if (view !== 'run' || !current) return
     const paths = current.items
@@ -814,8 +924,7 @@ function App () {
   // the mirroring effect below).
   const openFromHash = useCallback(async (id, mode) => {
     try {
-      const list = await apiCall('GET', `/lists/${id}`)
-      setCurrent(list)
+      setCurrent(await loadList(id))
       setView(mode)
     } catch (err) {
       if (err instanceof AuthRequiredError) {
@@ -855,14 +964,21 @@ function App () {
     }
   }, [view, current && current.id])
 
-  function summaryFrom (list) {
-    const { checked, total } = progressOf(list)
-    return { name: list.name, checked, total, updatedAt: list.updatedAt }
+  // The server's copy when reachable, else the one saved on this device.
+  async function loadList (id) {
+    try {
+      return offlineStore.putList(await apiCall('GET', `/lists/${id}`))
+    } catch (err) {
+      const saved = err instanceof OfflineError && offlineStore.view(id)
+      if (!saved) throw err
+      markOffline(true)
+      return saved
+    }
   }
 
   const openList = async (id) => {
     try {
-      setCurrent(await apiCall('GET', `/lists/${id}`))
+      setCurrent(await loadList(id))
       setView('run')
     } catch (err) {
       handleErr(err)
@@ -871,7 +987,7 @@ function App () {
 
   const editList = async (id) => {
     try {
-      setCurrent(await apiCall('GET', `/lists/${id}`))
+      setCurrent(offlineStore.putList(await apiCall('GET', `/lists/${id}`)))
       setView('edit')
     } catch (err) {
       handleErr(err)
@@ -879,6 +995,7 @@ function App () {
   }
 
   const backToOverview = () => {
+    setLists(offlineStore.summaries())
     setCurrent(null)
     setView('overview')
     history.replaceState(null, '', location.pathname + location.search)
@@ -913,39 +1030,61 @@ function App () {
     }
   }
 
-  const toggleItem = async (itemId, checked) => {
+  // Sends a run-state change, or keeps it on this device if the server can't
+  // be reached. Once a list has unsent changes, later ones join them so they
+  // arrive together and in order.
+  const runChange = async (path, body, applyLocally) => {
+    const id = current.id
     const wasComplete = isListComplete(current)
+    const keep = () => {
+      const local = applyLocally(id)
+      if (!local) return
+      redraw()
+      if (!offlineStore.isPersisted()) flash('error', 'This browser cannot store changes; do not reload')
+      announceIfJustCompleted(wasComplete, local)
+    }
+    if (offlineRef.current || offlineStore.isPending(id)) {
+      keep()
+      if (!offlineRef.current) sync()
+      return
+    }
+    try {
+      const updated = await apiCall('POST', `/lists/${id}${path}`, body)
+      offlineStore.putList(updated)
+      redraw()
+      announceIfJustCompleted(wasComplete, updated)
+    } catch (err) {
+      if (!(err instanceof OfflineError)) return handleErr(err)
+      markOffline(true)
+      keep()
+    }
+  }
+
+  const toggleItem = async (itemId, checked) => {
     const item = current.items.find((i) => i.id === itemId)
     const body = { checked }
     // Note the current live-subscribed reading once, at the moment of
     // checking — not continuously — so it becomes the recorded value for
     // this run (and later shows up in export/history).
-    if (checked && item && item.inputPath && pathValues[item.inputPath] != null) {
+    if (checked && connected && item && item.inputPath && pathValues[item.inputPath] != null) {
       body.value = pathValues[item.inputPath]
     }
-    setCurrent((c) => ({
-      ...c,
-      items: c.items.map((i) => (i.id === itemId ? { ...i, checked, ...(body.value !== undefined ? { value: body.value } : {}) } : i))
-    }))
-    try {
-      const updated = await apiCall('POST', `/lists/${current.id}/items/${itemId}/check`, body)
-      setCurrent(updated)
-      announceIfJustCompleted(wasComplete, updated)
-    } catch (err) {
-      handleErr(err)
-    }
+    const patch = { checked, ...(body.value !== undefined ? { value: body.value } : {}) }
+    setCurrent((c) => ({ ...c, items: c.items.map((i) => (i.id === itemId ? { ...i, ...patch } : i)) }))
+    await runChange(`/items/${itemId}/check`, body, (id) => offlineStore.setItem(id, itemId, patch))
   }
 
   const setItemValue = async (itemId, value) => {
-    const wasComplete = isListComplete(current)
-    setCurrent((c) => ({
-      ...c,
-      items: c.items.map((i) => (i.id === itemId ? { ...i, value } : i))
-    }))
+    // ValueInput also commits on blur; don't record a change that isn't one.
+    const item = current.items.find((i) => i.id === itemId)
+    if (String(item?.value ?? '') === String(value ?? '')) return
+    setCurrent((c) => ({ ...c, items: c.items.map((i) => (i.id === itemId ? { ...i, value } : i)) }))
+    await runChange(`/items/${itemId}/value`, { value }, (id) => offlineStore.setItem(id, itemId, { value }))
+  }
+
+  const dismissReview = async (itemId) => {
     try {
-      const updated = await apiCall('POST', `/lists/${current.id}/items/${itemId}/value`, { value })
-      setCurrent(updated)
-      announceIfJustCompleted(wasComplete, updated)
+      setCurrent(offlineStore.putList(await apiCall('DELETE', `/lists/${current.id}/items/${itemId}/review`)))
     } catch (err) {
       handleErr(err)
     }
@@ -966,13 +1105,7 @@ function App () {
     }
   }
 
-  const resetList = async () => {
-    try {
-      setCurrent(await apiCall('POST', `/lists/${current.id}/reset`))
-    } catch (err) {
-      handleErr(err)
-    }
-  }
+  const resetList = () => runChange('/reset', undefined, (id) => offlineStore.reset(id))
 
   const saveStructure = async ({ name, items, retentionDays, collapseChecked }) => {
     try {
@@ -1034,7 +1167,8 @@ function App () {
 
   let content
   if (view === 'run' && current) {
-    content = html`<${Runner} list=${current} connected=${connected} pathValues=${pathValues}
+    content = html`<${Runner} list=${current} connected=${connected} offline=${offline} unsent=${offlineStore.isPending(current.id)}
+      onDismissReview=${dismissReview} banner=${banner} pathValues=${pathValues}
       onToggle=${toggleItem} onSetValue=${setItemValue} onTrigger=${triggerItem} onReset=${resetList}
       onEdit=${() => setView('edit')} onHistory=${openHistory}
       onExportMarkdown=${exportListMarkdown} onBack=${backToOverview} />`
@@ -1046,7 +1180,8 @@ function App () {
       onSave=${saveStructure} onDelete=${deleteList}
       onExport=${exportList} onImport=${importFile} onBack=${backToOverview} />`
   } else {
-    content = html`<${Overview} lists=${lists} connected=${connected} banner=${banner}
+    content = html`<${Overview} lists=${lists} connected=${connected} offline=${offline}
+      unsent=${offlineStore.pendingIds().length > 0} banner=${banner}
       onOpen=${openList} onEdit=${editList} onCreate=${createList} onDuplicate=${duplicateList} />`
   }
 

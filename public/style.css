@@ -399,3 +399,18 @@ button:disabled { opacity: 0.4; cursor: default; }
 }
 .sync-dot.connected { background: var(--ok); }
 .sync-dot.disconnected { background: var(--danger); }
+
+/* Items that conflicted when a device synced its offline changes. */
+.item-row.review { border: 2px solid var(--danger); }
+.review-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  color: var(--banner-error-text);
+  font-size: 0.85rem;
+}
+
+/* Keep the sync status clear of the fixed theme and sign-out buttons. */
+header.bar { padding-right: 96px; }

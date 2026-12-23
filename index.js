@@ -1,5 +1,5 @@
 const express = require('express')
-const { ChecklistStore, isComplete } = require('./lib/store')
+const { ChecklistStore, isSettled } = require('./lib/store')
 const { RunHistoryStore } = require('./lib/run-history')
 const { buildStateDelta, buildSummaryDeltas } = require('./lib/delta')
 const { renderChecklistMarkdown } = require('./lib/markdown')
@@ -44,11 +44,11 @@ module.exports = function (app) {
     }
   }
 
-  // If a run-state change (check/value) just pushed the list from incomplete
-  // to fully complete, archive a snapshot into that list's run history, then
+  // If a run-state change just pushed the list to complete with no item
+  // flagged for review, archive a snapshot into that list's run history, then
   // sweep out anything past that list's configured retention window.
-  async function maybeArchive (wasComplete, list) {
-    if (!wasComplete && isComplete(list)) {
+  async function maybeArchive (wasSettled, list) {
+    if (!wasSettled && isSettled(list)) {
       await runHistory.archiveRun(list)
       await runHistory.pruneExpiredRuns(list.id, list.retentionDays)
     }
@@ -137,11 +137,11 @@ module.exports = function (app) {
     router.post('/lists/:id/items/:itemId/check', asyncHandler(async (req, res) => {
       const before = await store.get(req.params.id)
       if (!before) return res.status(404).json({ error: 'not found' })
-      const wasComplete = isComplete(before)
+      const wasSettled = isSettled(before)
       const checked = Boolean(req.body && req.body.checked)
       const value = req.body ? req.body.value : undefined
       const list = await store.setItemChecked(req.params.id, req.params.itemId, checked, value)
-      await maybeArchive(wasComplete, list)
+      await maybeArchive(wasSettled, list)
       broadcast(list)
       res.json(list)
     }))
@@ -151,9 +151,30 @@ module.exports = function (app) {
     router.post('/lists/:id/items/:itemId/value', asyncHandler(async (req, res) => {
       const before = await store.get(req.params.id)
       if (!before) return res.status(404).json({ error: 'not found' })
-      const wasComplete = isComplete(before)
+      const wasSettled = isSettled(before)
       const list = await store.setItemValue(req.params.id, req.params.itemId, req.body && req.body.value)
-      await maybeArchive(wasComplete, list)
+      await maybeArchive(wasSettled, list)
+      broadcast(list)
+      res.json(list)
+    }))
+
+    // Run-state recorded by a device while it couldn't reach the server.
+    router.post('/lists/:id/sync', asyncHandler(async (req, res) => {
+      const before = await store.get(req.params.id)
+      if (!before) return res.status(404).json({ error: 'not found' })
+      const wasSettled = isSettled(before)
+      const list = await store.syncRunState(req.params.id, req.body || {})
+      await maybeArchive(wasSettled, list)
+      broadcast(list)
+      res.json(list)
+    }))
+
+    router.delete('/lists/:id/items/:itemId/review', asyncHandler(async (req, res) => {
+      const before = await store.get(req.params.id)
+      if (!before) return res.status(404).json({ error: 'not found' })
+      const wasSettled = isSettled(before)
+      const list = await store.clearReview(req.params.id, req.params.itemId)
+      await maybeArchive(wasSettled, list)
       broadcast(list)
       res.json(list)
     }))
