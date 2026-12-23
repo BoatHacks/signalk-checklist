@@ -5,7 +5,6 @@ const { buildStateDelta, buildSummaryDeltas } = require('./lib/delta')
 const { renderChecklistMarkdown } = require('./lib/markdown')
 const { computeThemeRecommendation } = require('./lib/theme')
 const { triggerAction } = require('./lib/actions')
-const { requireAuth } = require('./lib/auth')
 
 module.exports = function (app) {
   const plugin = {}
@@ -78,7 +77,7 @@ module.exports = function (app) {
   // The server creates a router mounted at /plugins/<plugin.id> and hands it
   // to us here — we add routes onto it directly, we don't create our own.
   plugin.registerWithRouter = function (router) {
-    router.use(requireAuth)
+    // No auth of our own: the server admits only admins to /plugins/* routes.
     router.use(express.json({ limit: '2mb' }))
 
     const asyncHandler = (fn) => (req, res) => {

@@ -81,23 +81,28 @@ test('rest action propagates a fetch/network failure as a rejection', async () =
   )
 })
 
-test('attaches a SignalK bearer token when the URL targets the server\'s own /signalk/v1/ API and one is available', async () => {
+test('retries with the SignalK bearer token when the server\'s own API rejects a call', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'signalk-checklist-actions-'))
   fs.writeFileSync(path.join(dir, 'signalk-auth.json'), JSON.stringify({ clientId: 'abc', token: 'my-token' }))
-  const app = { securityStrategy: { isDummy: () => false }, config: { settings: { port: 3000 } } }
-  let capturedInit
-  const fetchImpl = async (url, init) => { capturedInit = init; return { ok: true, status: 200, statusText: 'OK' } }
-  await triggerAction(
+  const app = { config: { settings: { port: 3000 } } }
+  const sent = []
+  const fetchImpl = async (url, init) => {
+    sent.push(init.headers.Authorization)
+    const ok = Boolean(init.headers.Authorization)
+    return { ok, status: ok ? 200 : 401, statusText: '' }
+  }
+  const result = await triggerAction(
     { type: 'rest', method: 'PUT', url: 'http://192.168.1.5:3000/signalk/v1/api/vessels/self/electrical/switches/anchorLight/state', body: 'true' },
     { app, dataDir: dir, fetchImpl }
   )
-  assert.equal(capturedInit.headers.Authorization, 'Bearer my-token')
+  assert.deepEqual(sent, [undefined, 'Bearer my-token'])
+  assert.equal(result.ok, true)
 })
 
 test('does not attach a token to a URL outside /signalk/v1/, even with a stored token available', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'signalk-checklist-actions-'))
   fs.writeFileSync(path.join(dir, 'signalk-auth.json'), JSON.stringify({ clientId: 'abc', token: 'my-token' }))
-  const app = { securityStrategy: { isDummy: () => false }, config: { settings: { port: 3000 } } }
+  const app = { config: { settings: { port: 3000 } } }
   let capturedInit
   const fetchImpl = async (url, init) => { capturedInit = init; return { ok: true, status: 200, statusText: 'OK' } }
   await triggerAction(

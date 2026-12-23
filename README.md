@@ -86,3 +86,6 @@ The webapp (`public/`) uses [Preact](https://preactjs.com/) and
 [htm](https://github.com/developit/htm) as vendored ES modules — see
 `public/vendor/VERSIONS.md` for versions and how to refresh them. No CDN
 dependency and no build step.
+
+The root `assets/` copy of the icon is what npm CDNs serve at the
+`signalk.appIcon` path; the server serves the copy under `public/`.

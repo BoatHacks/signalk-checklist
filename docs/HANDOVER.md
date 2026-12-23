@@ -156,10 +156,8 @@ re-derivable from the code):
   (1) The webapp *as a client of this plugin's own API* — handled by a
   browser-side sign-in screen against SignalK's standard
   `/signalk/v1/auth/login`, matching cookie + explicit-bearer-token
-  belt-and-suspenders approach (see `public/app.js` and the Gotchas
-  section below for why signalk-server's own global gate makes the
-  plugin's own `requireAuth` check technically redundant but still worth
-  keeping). (2) An item's REST action calling back into *this same
+  belt-and-suspenders approach (see `public/app.js`). The plugin has no
+  auth check of its own, see Gotcha #7. (2) An item's REST action calling back into *this same
   server's own* `/signalk/v1/` API — handled entirely differently, via
   `lib/signalk-auth.js`'s device access request flow (no browser
   involved at all; the plugin backend requests its own access, a human
@@ -256,13 +254,10 @@ before touching `index.js` or `public/app.js`.
    (`dist/serverroutes.js`: `app.use('/plugins', adminAuthenticationMiddleware(false))`,
    registered during `startSecurity()` in the `Server` constructor, well
    before any plugin is loaded — so it always runs first for any request
-   under `/plugins/signalk-checklist/*`). This means `lib/auth.js`'s own
-   `requireAuth` check is **not** the primary thing standing between an
-   unauthenticated request and this plugin's data when security is
-   on — it's kept anyway as defense-in-depth and for the readonly/write
-   distinction at finer granularity than the server's all-or-nothing
-   admin gate. Don't assume a plugin has to implement its own protection
-   from scratch to be secure; check what the server already does first.
+   under `/plugins/signalk-checklist/*`). The plugin therefore
+   does no checking of its own. signalk-server 2.38 lets a plugin open
+   single routes to `readonly`/`readwrite` users with `router.access()`;
+   this plugin doesn't use it.
 
 8. **Testing token security locally needs a real `security.json` on
    disk, not just the `ADMINUSER` env var.** `ADMINUSER=user:pass` is

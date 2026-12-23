@@ -27,6 +27,7 @@
     "index.js",
     "lib/",
     "public/",
+    "assets/",
     "docs/screenshots/"
   ],
   "engines": {

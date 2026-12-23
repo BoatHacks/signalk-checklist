@@ -11,6 +11,12 @@ follows [Keep a Changelog](https://keepachangelog.com/).
   the browser and synced on reconnect. The page cannot be reloaded offline.
 - Items that conflict on sync are marked for review.
 
+### Fixed
+
+- The App Store icon path now exists in the published package.
+- Actions calling the SignalK API request a token only after the server
+  rejects the call, instead of reading the server's security settings.
+
 ## [0.5.0] - 2026-09-23
 
 ### Added
